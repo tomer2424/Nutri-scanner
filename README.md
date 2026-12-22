@@ -18,8 +18,8 @@ python -m http.server 8000
 ## Tests
 
 ```bash
-node test/run.mjs             # 415 checks, including the live API contract
-node test/run.mjs --offline   # 411 checks, no network needed
+node test/run.mjs             # 446 checks, including the live API contract
+node test/run.mjs --offline   # 442 checks, no network needed
 ```
 
 No dependencies and no test framework — just Node. `app.js` exports nothing and touches the DOM at load, so [test/harness.mjs](test/harness.mjs) stubs the handful of browser APIs it uses, imports **the real file**, fires the listeners it registered, and reads back what it rendered. Nothing in the suite reimplements the app's logic, so a check passing means the shipped code works.
@@ -29,7 +29,7 @@ Two deliberate choices worth knowing before you extend it:
 - **Arithmetic runs against a recorded fixture**, not the live database. Open Food Facts is crowd-sourced and editable; if someone corrects Nutella's entry, asserting `270 kcal` against the live API would fail for reasons that have nothing to do with our code. The live API is still checked, but for its *contract* — that `status: 1` still comes back and all eight nutriment keys `app.js` reads are still present and numeric. That's the thing that would otherwise break silently.
 - **The harness loads `app.js` as a copied `.mjs`.** This isn't incidental. The repo has no `package.json`, so Node treats a bare `.js` as CommonJS, and the CJS cache keys on filename alone — `?v=` cache-busting is silently ignored, the module never re-executes, and a "reload" test passes by reading stale text. That exact false pass hid a real bug during development. For the same reason, any check that reads rendered text after a reload should scribble a sentinel over it first, so "unchanged" can't masquerade as "correctly re-rendered".
 
-The suite covers the scan-first flow end to end (a stubbed camera and `BarcodeDetector` walk it through home → scanning → loading → results → credited), the tab bar and options menu (including leaving mid-scan, mid-lookup and mid-permission-prompt), where each element lives in the markup, weight validation on the results screen, scaling, kJ→kcal conversion, UPC-A/EAN-13 normalisation in both directions, the daily counter, the daily log (logging from both add routes, delete-decrements-total, zero clamping, and the counter-equals-log-sum invariant), saved quick-add meals (including id collisions under a frozen clock, malformed stored rows, and untrusted product names), teaching the app a product (validation, the network being skipped, UPC-A/EAN-13 matching, fixing one, corrupt and hostile storage), editing a log entry's weight (exact rescaling, no drift over many edits, entries that can't be edited, and an editor left open across the reset time), Insights (archiving a finished day on both resets, one row per date, body-weight logging and validation, the data handed to each chart via a recording fake, and the message when Chart.js can't load), persistence (corrupt storage, a throwing `setItem`), reset, and every error path.
+The suite covers the scan-first flow end to end (a stubbed camera and `BarcodeDetector` walk it through home → scanning → loading → results → credited), the tab bar and options menu (including leaving mid-scan, mid-lookup and mid-permission-prompt), where each element lives in the markup, weight validation on the results screen, scaling, kJ→kcal conversion, UPC-A/EAN-13 normalisation in both directions, the daily counter, the daily log (logging from both add routes, delete-decrements-total, zero clamping, and the counter-equals-log-sum invariant), saved quick-add meals (including id collisions under a frozen clock, malformed stored rows, and untrusted product names), teaching the app a product (validation, the network being skipped, UPC-A/EAN-13 matching, fixing one, corrupt and hostile storage), correcting a database product (the toggle keeping the weight, offline and delisted fallbacks, UPC-A/EAN-13 matching), editing a log entry's weight (exact rescaling, no drift over many edits, entries that can't be edited, and an editor left open across the reset time), Insights (archiving a finished day on both resets, one row per date, body-weight logging and validation, the data handed to each chart via a recording fake, and the message when Chart.js can't load), persistence (corrupt storage, a throwing `setItem`), reset, and every error path.
 
 ## The HTTPS requirement
 
@@ -201,10 +201,24 @@ Open Food Facts often lacks local and store-brand products. When a lookup comes 
 - **Stored** under `nutri-scanner-custom-products` as `{ "<barcode>": { name, calories_100g, protein_100g, carbs_100g, fat_100g } }`, loaded once and written on every change. Like saved meals, it still works within a session in iOS Private Browsing.
 - **Same path as any product.** A taught entry is translated into the shape an Open Food Facts product has (via each macro's `nutriment` field in `MACROS`), so results, Add, Save as Quick Add, the log and editing all work unchanged.
 - **Checked before the network, in every barcode form.** A product taught from a 12-digit UPC-A is found when the decoder reports the 13-digit EAN, and the other way round.
-- **Offered only for data gaps.** A network error or a camera fault doesn't show the button. Teaching a product wouldn't fix those.
+- **Offered on the error screen only for data gaps.** A network error or a camera fault doesn't show the button. Teaching a product wouldn't fix those.
 - **Validation:** the name and calories are required (`0` kcal is accepted, for water and diet drinks); protein, carbs and fat default to 0. Anything over 1000 kcal or 100 g per 100 g is treated as a typo. For a product found without nutrition data, the form starts with its Open Food Facts name filled in.
-- **Fix Product Details.** Since a taught product never goes back to Open Food Facts, a typo in it would otherwise be permanent. The results screen for a taught product has a **Fix Product Details** link that reopens the form with the saved values filled in and saves over the same entry. Cancel returns to the results.
+- **Fix Product Details.** Since a taught product never goes back to Open Food Facts, a typo in it would otherwise be permanent. The results screen for a taught product has a **Fix Product Details** link, right under the figures, that reopens the form with the saved values filled in and saves over the same entry. Cancel returns to the results.
 - **Untrusted storage.** Malformed entries are dropped one by one, and only all-digit barcodes are accepted as keys, so a stored `__proto__` can't become the object's prototype. Names go in via `textContent`, capped at 60 characters.
+
+### Correcting a product Open Food Facts has wrong
+
+A product can be in the database with the wrong figures. Every results screen for an Open Food Facts product has **Values wrong? Enter your own** under the figures. It opens the same form, titled **Enter Your Own Values**, prefilled with the product's name and its per-100 g figures, so fixing one wrong number means changing one field. Saving stores the entry like a taught product, with `fromOff: true`, and switches the screen to it at once.
+
+A correction is laid over the database's product rather than replacing the lookup:
+
+- **Scanning it again still asks Open Food Facts**, then shows your values by default, with a **My values | Open Food Facts** toggle above the weight. The toggle keeps the weight you've typed, and Add, Save as Quick Add and the log follow whichever side is chosen.
+- **Only the name and the four macros are yours.** The picture, brand and the secondary rows (sugars, saturated fat, fiber, salt) still come from the database: they're shown, never credited.
+- **Fix Product Details edits your values from either side of the toggle**, and saving keeps the entry a correction.
+- **No network, or the product gone from the database:** your values answer on their own, as for a taught product, with no toggle since there's nothing to toggle to.
+- **A product found with no nutrition data** is still taught from the error screen, without `fromOff`, and answered locally from then on as before. There's no database side to toggle to.
+
+There's no delete: choose Open Food Facts on the toggle to ignore your values.
 
 ## Insights
 
@@ -261,6 +275,7 @@ On desktop:
 15. Log Nutella at 50 g, open the Log tab, tap the row → change it to 100 g → Save. The row reads `100g (539 kcal, 6.3g)` and the Home totals moved by the difference. A custom item's row has no ✎ and does nothing when tapped.
 16. Log something, open **Insights** → the donut and today's bar show it. Log a weight, then a different one → the status shows the second and the trend has one point for today. Turn on dark mode → the charts change colour with the page. At phone width nothing scrolls sideways.
 17. Set the reset time a minute ahead, wait past it with something logged, return to the app → that day appears as a bar in the week chart.
+18. Manual entry `3017620422003` → **Values wrong? Enter your own** → the form shows Nutella and `539 / 6.3 / 57.5 / 30.9`. Change calories to `500`, save → 500 kcal and a **My values | Open Food Facts** toggle. Look it up again → My values is chosen; type 50 g, tap Open Food Facts → 270 kcal at the same 50 g.
 
 On both phones:
 

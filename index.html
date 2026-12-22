@@ -227,6 +227,12 @@
       </div>
     </div>
 
+    <!-- Only for a product the user has corrected: their values or the database's. -->
+    <div id="source-toggle" class="segmented" role="group" aria-label="Which values to use" hidden>
+      <button id="btn-source-mine" class="segment" type="button" aria-pressed="true">My values</button>
+      <button id="btn-source-off" class="segment" type="button" aria-pressed="false">Open Food Facts</button>
+    </div>
+
     <label class="field-label" for="weight-results">Weight in grams</label>
     <!-- No novalidate needed: this isn't in a form, so the browser never runs a
          constraint check. app.js validates on every keystroke instead. -->
@@ -237,12 +243,13 @@
     <div id="headline" class="headline"></div>
     <dl id="secondary" class="secondary"></dl>
     <p id="result-note" class="note" hidden></p>
+    <!-- Right under the figures it corrects. "Values wrong? Enter your own" for
+         a database product, "Fix Product Details" once the user has saved theirs. -->
+    <button id="btn-fix-product" class="btn btn-link" type="button" hidden>Values wrong? Enter your own</button>
 
     <button id="btn-add-total" class="btn btn-primary" type="button">Add to Daily Total</button>
     <button id="btn-save-meal" class="btn btn-secondary" type="button">Save as Quick Add</button>
     <button id="btn-reset" class="btn btn-secondary" type="button">Scan Another Product</button>
-    <!-- Only for a product the user taught, so a typo in it isn't permanent. -->
-    <button id="btn-fix-product" class="btn btn-link" type="button" hidden>Fix Product Details</button>
   </section>
 
   <!-- ──────────── ERROR ───────────── -->

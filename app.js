@@ -92,6 +92,9 @@ const els = {
   btnSaveMeal: $("btn-save-meal"),
   btnReset: $("btn-reset"),
   btnFixProduct: $("btn-fix-product"),
+  sourceToggle: $("source-toggle"),
+  btnSourceMine: $("btn-source-mine"),
+  btnSourceOff: $("btn-source-off"),
   teachForm: $("teach-form"),
   teachTitle: $("teach-title"),
   teachBarcode: $("teach-barcode"),
@@ -159,6 +162,14 @@ let shownCode = null;    // the barcode on the results screen
 let teachCode = null;
 let teachName = "";
 let teachKey = null;
+// Set when the teach form is correcting a product Open Food Facts does have,
+// rather than filling a gap in it.
+let teachOverride = false;
+// When the user has saved their own values over an Open Food Facts product,
+// the results screen keeps both and shows one: `offProduct` is the database's,
+// `useMine` says whether `product` is the user's version of it instead.
+let offProduct = null;
+let useMine = false;
 let editingId = null;    // the log entry whose weight is being edited
 let dailyHistory = [];   // one row per finished logical day, oldest first
 let bodyWeights = [];    // one { date, weight } per logical day, oldest first
@@ -481,10 +492,15 @@ async function fetchProduct(code) {
 }
 
 async function lookUp(code) {
-  // A product the user taught never goes to the network: it isn't in Open Food
-  // Facts, or it was missing the numbers we need.
+  shownCode = null;
+  offProduct = null;
+  useMine = false;
+
+  // A product the user taught from scratch never goes to the network: it isn't
+  // in Open Food Facts, or it was missing the numbers we need. One they
+  // corrected still does, so the toggle can offer the database's figures too.
   const local = findTaught(code);
-  if (local) {
+  if (local && local[1].fromOff !== true) {
     product = taughtProduct(...local);
     renderResults(code);
     return;
@@ -500,10 +516,20 @@ async function lookUp(code) {
       // Navigated away mid-lookup: the answer is no longer wanted.
       if (mine !== flow) return;
       if (found) {
-        product = found;
+        offProduct = found;
+        // The user's values win by default: they were saved because the
+        // database had this product wrong.
+        useMine = !!local;
+        product = local ? withOverride(found, ...local) : found;
         renderResults(code);
         return;
       }
+    }
+    // Gone from Open Food Facts since, but the user's values still describe it.
+    if (local) {
+      product = taughtProduct(...local);
+      renderResults(code);
+      return;
     }
     teachCode = code;
     teachName = "";
@@ -514,6 +540,12 @@ async function lookUp(code) {
     );
   } catch (err) {
     if (mine !== flow) return;
+    // Offline: the user's own values don't need the network.
+    if (local) {
+      product = taughtProduct(...local);
+      renderResults(code);
+      return;
+    }
     if (err instanceof NetworkError) {
       showError("Network error, please try again.", "The lookup could not reach Open Food Facts.");
     } else {
@@ -593,7 +625,16 @@ function renderResults(scannedCode) {
   }
 
   shownCode = scannedCode;
-  els.btnFixProduct.hidden = !product.taughtKey;
+  // Offered on every result: a taught product can have a typo, and an Open
+  // Food Facts one can simply be wrong.
+  const hasMine = findTaught(scannedCode) !== null;
+  els.btnFixProduct.textContent = hasMine ? "Fix Product Details" : "Values wrong? Enter your own";
+  els.btnFixProduct.hidden = false;
+  // The toggle needs both sides, so it's hidden when the lookup was answered
+  // from the phone alone (offline, or a product taught from scratch).
+  els.sourceToggle.hidden = !(hasMine && offProduct);
+  els.btnSourceMine.setAttribute("aria-pressed", String(useMine));
+  els.btnSourceOff.setAttribute("aria-pressed", String(!useMine));
 
   const name = product.product_name || product.product_name_en || "Unnamed product";
   els.productName.textContent = name;
@@ -615,7 +656,8 @@ function renderResults(scannedCode) {
 
   const notes = [];
   if (product.taughtKey) notes.push("Saved on this phone from values you entered.");
-  if (product.nutrition_data_per && product.nutrition_data_per !== "100g") {
+  // The user's values are per 100 g by construction, so this concerns only the database's.
+  if (!product.taughtKey && product.nutrition_data_per && product.nutrition_data_per !== "100g") {
     notes.push(`Heads up: this entry reports values per ${product.nutrition_data_per}, not per 100 g.`);
   }
   if (basisUnit(product) === "ml") {
@@ -1218,6 +1260,10 @@ function submitCustom(event) {
 // in from the label once. They're kept on this phone by barcode and translated
 // into the same shape an Open Food Facts product has, so the results screen,
 // Add, Save as Quick Add and the log all treat them like any other.
+//
+// The same form corrects a product the database has wrong. Such an entry is
+// marked fromOff: it's laid over the database's product rather than replacing
+// the lookup, so the results screen can toggle between the two.
 
 // Keys must be digits: a stored "__proto__" key would otherwise be assigned
 // as the object's prototype rather than as an entry.
@@ -1254,14 +1300,31 @@ function taughtProduct(key, entry) {
   return { product_name: entry.name, nutriments, taughtKey: key };
 }
 
+// The database's product with the user's name and four macros laid over it.
+// Its picture, brand and secondary rows (sugars, fiber…) are kept: the user
+// only corrected what they track.
+function withOverride(off, key, entry) {
+  const nutriments = { ...(off.nutriments || {}) };
+  for (const macro of MACROS) nutriments[macro.nutriment] = entry[`${macro.key}_100g`];
+  return { ...off, product_name: entry.name, nutriments, taughtKey: key };
+}
+
+// Two decimals is plenty for a label, and keeps 6.300000000000001 off the form.
+const prefill = (value) => (value === null ? "" : String(Math.round(value * 100) / 100));
+
 // New when teachKey is null; otherwise fixing the product stored under it.
+// Correcting a database product starts from its figures, so fixing one wrong
+// number means changing one field.
 function openTeachForm() {
   const entry = teachKey ? taught[teachKey] : null;
-  els.teachTitle.textContent = entry ? "Fix Product Details" : "Add Product Details";
+  const correcting = !entry && teachOverride && offProduct;
+  const start = correcting ? per100Values(offProduct) : null;
+  els.teachTitle.textContent = entry ? "Fix Product Details" : correcting ? "Enter Your Own Values" : "Add Product Details";
   els.teachBarcode.textContent = `Barcode ${teachCode}`;
   els.teachName.value = entry ? entry.name : teachName;
   for (const macro of MACROS) {
-    $(`teach-${macro.key}`).value = entry ? String(entry[`${macro.key}_100g`]) : "";
+    $(`teach-${macro.key}`).value = entry ? String(entry[`${macro.key}_100g`])
+      : start ? prefill(start[macro.source]) : "";
   }
   els.teachError.hidden = true;
   setState("teach");
@@ -1301,24 +1364,50 @@ function submitTeach(event) {
   }
 
   const key = teachKey || teachCode;
+  // Once a correction, always one: fixing it again keeps it laid over the database.
+  const fromOff = teachOverride || taught[key]?.fromOff === true;
+  if (fromOff) entry.fromOff = true;
   taught[key] = entry;
   writeStored(CUSTOM_PRODUCTS_KEY, taught);
 
   els.teachError.hidden = true;
   teachKey = null;
-  product = taughtProduct(key, entry);
+  teachOverride = false;
+  if (fromOff && offProduct) {
+    useMine = true;
+    product = withOverride(offProduct, key, entry);
+  } else {
+    // A product found with no nutrition data is answered locally from now on,
+    // so there's no database side left to toggle to.
+    offProduct = null;
+    useMine = false;
+    product = taughtProduct(key, entry);
+  }
   renderResults(teachCode);
 }
 
-// Fixing returns to the results it came from; a new product has none, so
-// cancelling that ends the flow.
+// Fixing or correcting returns to the results it came from; a new product has
+// none, so cancelling that ends the flow.
 function cancelTeach() {
-  if (teachKey && product) {
+  if (shownCode) {
     teachKey = null;
+    teachOverride = false;
     setState("results");
   } else {
     reset();
   }
+}
+
+// The toggle on a corrected product. Keeps the weight the user has typed.
+function chooseSource(mine) {
+  const local = findTaught(shownCode);
+  if (useMine === mine || !offProduct || !local) return;
+  useMine = mine;
+  product = mine ? withOverride(offProduct, ...local) : offProduct;
+  const grams = els.weightResults.value;
+  renderResults(shownCode);
+  els.weightResults.value = grams;
+  renderNutrition();
 }
 
 // ───────────────────────── daily targets ──────────────────────
@@ -1944,9 +2033,13 @@ function reset(target = "home") {
   teachCode = null;
   teachName = "";
   teachKey = null;
+  teachOverride = false;
+  offProduct = null;
+  useMine = false;
   editingId = null;
   els.btnTeach.hidden = true;
   els.btnFixProduct.hidden = true;
+  els.sourceToggle.hidden = true;
   els.teachError.hidden = true;
   els.teachName.value = "";
   for (const macro of MACROS) $(`teach-${macro.key}`).value = "";
@@ -1991,11 +2084,18 @@ els.btnCancelScan.addEventListener("click", () => reset());
 els.btnReset.addEventListener("click", () => reset());
 els.btnErrorReset.addEventListener("click", () => reset());
 els.btnTeach.addEventListener("click", openTeachForm);
+// Edits the user's saved values when there are any, whichever side the toggle
+// is on; otherwise starts a correction of the database's product.
 els.btnFixProduct.addEventListener("click", () => {
   teachCode = shownCode;
-  teachKey = product.taughtKey;
+  const local = findTaught(shownCode);
+  teachKey = local ? local[0] : null;
+  teachOverride = !local && !!offProduct;
+  teachName = local ? "" : String(product.product_name || product.product_name_en || "");
   openTeachForm();
 });
+els.btnSourceMine.addEventListener("click", () => chooseSource(true));
+els.btnSourceOff.addEventListener("click", () => chooseSource(false));
 els.teachForm.addEventListener("submit", submitTeach);
 els.bodyWeightForm.addEventListener("submit", logBodyWeight);
 els.btnTeachCancel.addEventListener("click", cancelTeach);

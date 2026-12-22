@@ -600,6 +600,33 @@ body {
 
 .note { margin: 0; font-size: 0.85rem; color: var(--muted); }
 
+/* My values / Open Food Facts. Filled, not just recoloured, so the choice
+   doesn't rely on colour alone. */
+.segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.segment {
+  min-height: 40px;
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  border-radius: 10px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.segment[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); }
+
 .error-box {
   padding: 16px;
   background: var(--danger-bg);

@@ -1504,7 +1504,11 @@ check("and goes straight to results", showing() === "results" && app.el("product
 
 lookups = await countFetches(() => app.lookup(NUTELLA_BARCODE));
 check("other barcodes still go to Open Food Facts", lookups === 1, `${lookups} requests`);
-check("which shows no Fix button", app.el("btn-fix-product").hidden === true);
+check("which offers a correction rather than a fix",
+      app.el("btn-fix-product").hidden === false
+      && app.el("btn-fix-product").textContent === "Values wrong? Enter your own",
+      app.el("btn-fix-product").textContent);
+check("and no toggle", app.el("source-toggle").hidden === true);
 check("and no entered-by-you note", !app.el("result-note").textContent.includes("values you entered"),
       app.el("result-note").textContent);
 
@@ -1566,6 +1570,9 @@ fireTeach();
 check("0 kcal is accepted", teachError() === null && showing() === "results", teachError());
 lookups = await countFetches(() => app.lookup("7290000000003"));
 check("and from now on it is answered locally", lookups === 0, `${lookups} requests`);
+check("with no toggle, since the database has nothing to toggle to",
+      app.el("source-toggle").hidden === true && !("fromOff" in storedTaught()["7290000000003"]),
+      app.store.get(TAUGHT_KEY));
 
 // ── untrusted names and bad storage ──
 
@@ -1604,6 +1611,155 @@ await app.lookup("7290000000005");
 check("a malformed entry is dropped", showing() === "error", showing());
 await app.lookup("7290000000006");
 check("a negative entry is dropped", showing() === "error", showing());
+
+app.click("btn-reset");
+app.store.delete(TAUGHT_KEY);
+await clearAll();
+
+// ───────────────────── correcting a database product ──────────────────
+// The teach form also corrects a product Open Food Facts has wrong. The entry
+// is laid over the database's product, and the results screen toggles between
+// the two.
+
+section("correcting a database product");
+
+const pressed = (id) => app.el(id).attrs["aria-pressed"] === "true";
+const teachShown = () => ["calories", "protein", "carbs", "fat"].map((k) => app.el(`teach-${k}`).value).join(" / ");
+
+// Where things live: the toggle above the weight, the correction right under the figures.
+const resultsHtml = sectionOf("results");
+const resultsOrder = ["source-toggle", "weight-results", "secondary", "btn-fix-product", "btn-add-total"]
+  .map((id) => resultsHtml.indexOf(`id="${id}"`));
+check("results hold the toggle, weight, figures, correction link and Add, in that order",
+      resultsOrder.every((at, i) => at >= 0 && (i === 0 || at > resultsOrder[i - 1])), resultsOrder.join(", "));
+
+await app.lookup(NUTELLA_BARCODE);
+app.click("btn-fix-product");
+check("the correction opens the form", showing() === "teach" && app.el("teach-title").textContent === "Enter Your Own Values",
+      app.el("teach-title").textContent);
+check("prefilled with the database's name and per-100 g figures",
+      app.el("teach-name").value === "Nutella" && teachShown() === "539 / 6.3 / 57.5 / 30.9",
+      `${app.el("teach-name").value}: ${teachShown()}`);
+
+app.click("btn-teach-cancel");
+check("cancelling returns to the results and saves nothing",
+      showing() === "results" && storedTaught() === null, showing());
+
+app.click("btn-fix-product");
+setTeach("calories", 500);
+setTeach("protein", 10);
+fireTeach();
+check("saving stores a correction, marked as one",
+      JSON.stringify(storedTaught()) === JSON.stringify({
+        [NUTELLA_BARCODE]: { name: "Nutella", calories_100g: 500, protein_100g: 10, carbs_100g: 57.5, fat_100g: 30.9, fromOff: true },
+      }),
+      app.store.get(TAUGHT_KEY));
+check("and switches the results to it at once",
+      showing() === "results" && /^500 kcal/.test(app.headline()[0]) && /^10 g/.test(app.headline()[1]),
+      app.headline().join(" | "));
+check("the toggle appears with My values chosen",
+      app.el("source-toggle").hidden === false && pressed("btn-source-mine") && !pressed("btn-source-off"));
+check("the link now fixes your values", app.el("btn-fix-product").textContent === "Fix Product Details",
+      app.el("btn-fix-product").textContent);
+check("the picture and brand are kept",
+      app.el("product-image").hidden === false && app.el("product-brand").textContent === "Nutella, Ferrero",
+      app.el("product-brand").textContent);
+check("and the secondary rows still come from the database", app.secondary()[0] === "Sugars56.3 g", app.secondary()[0]);
+
+setGrams("50");
+check("your values scale with the weight", /^250 kcal/.test(app.headline()[0]), app.headline()[0]);
+app.click("btn-add-total");
+check("Add credits your values", app.totals() === "250 / 5", app.totals());
+await wait(1200);
+
+// ── the next scan ──
+
+lookups = await countFetches(() => app.lookup(NUTELLA_BARCODE));
+check("scanning it again still asks the database", lookups === 1, `${lookups} requests`);
+check("but uses your values by default", pressed("btn-source-mine") && /^500 kcal/.test(app.headline()[0]),
+      app.headline()[0]);
+
+setGrams("50");
+app.click("btn-source-off");
+check("choosing Open Food Facts shows its values, at the weight you typed",
+      pressed("btn-source-off") && !pressed("btn-source-mine") && /^270 kcal/.test(app.headline()[0])
+      && app.el("weight-results").value === "50", `${app.headline()[0]} at ${app.el("weight-results").value}`);
+check("with its own name and no entered-by-you note",
+      app.el("product-name").textContent === "Nutella" && !app.el("result-note").textContent.includes("values you entered"),
+      app.el("result-note").textContent);
+app.click("btn-add-total");
+check("and Add credits those", app.totals() === "520 / 8.1", app.totals());
+await wait(1200);
+
+await app.lookup(NUTELLA_BARCODE);
+app.click("btn-source-off");
+app.click("btn-source-mine");
+check("switching back restores yours", /^500 kcal/.test(app.headline()[0]), app.headline()[0]);
+app.click("btn-save-meal");
+check("Save as Quick Add saves your values",
+      storedMeals().at(-1)?.calories === 500 && storedMeals().at(-1)?.per100?.calories === 500,
+      JSON.stringify(storedMeals().at(-1)));
+
+// ── fixing the correction ──
+
+app.click("btn-source-off");
+app.click("btn-fix-product");
+check("Fix edits your saved values even from the database side",
+      app.el("teach-title").textContent === "Fix Product Details" && teachShown() === "500 / 10 / 57.5 / 30.9",
+      `${app.el("teach-title").textContent}: ${teachShown()}`);
+app.el("teach-name").value = "Nutella (my jar)";
+setTeach("calories", 520);
+fireTeach();
+check("saving updates the one entry and keeps it a correction",
+      Object.keys(storedTaught()).length === 1 && storedTaught()[NUTELLA_BARCODE].calories_100g === 520
+      && storedTaught()[NUTELLA_BARCODE].fromOff === true, app.store.get(TAUGHT_KEY));
+check("and shows it, under your name",
+      pressed("btn-source-mine") && /^520 kcal/.test(app.headline()[0])
+      && app.el("product-name").textContent === "Nutella (my jar)", app.el("product-name").textContent);
+
+await app.loadApp();
+await app.lookup(NUTELLA_BARCODE);
+check("it survives a reload", /^520 kcal/.test(app.headline()[0]) && pressed("btn-source-mine"), app.headline()[0]);
+
+// ── without the database ──
+
+const onlineFetch = globalThis.fetch;
+globalThis.fetch = async () => { throw new TypeError("Failed to fetch"); };
+await app.lookup(NUTELLA_BARCODE);
+globalThis.fetch = onlineFetch;
+check("offline, your values still answer", showing() === "results" && /^520 kcal/.test(app.headline()[0]),
+      `${showing()} ${app.headline()[0] || ""}`);
+check("with no toggle, since there's nothing to toggle to", app.el("source-toggle").hidden === true);
+
+routes.delete(NUTELLA_BARCODE);
+await app.lookup(NUTELLA_BARCODE);
+routes.set(NUTELLA_BARCODE, NUTELLA);
+check("if the database drops the product, your values still answer",
+      showing() === "results" && /^520 kcal/.test(app.headline()[0]), showing());
+
+// ── UPC-A forms ──
+
+routes.set("0456456456456", NUTELLA);
+await app.lookup("456456456456");
+app.click("btn-fix-product");
+setTeach("calories", 100);
+fireTeach();
+await app.lookup("0456456456456");
+check("a correction saved under UPC-A applies to its EAN-13 form",
+      pressed("btn-source-mine") && /^100 kcal/.test(app.headline()[0]), app.headline()[0]);
+app.click("btn-fix-product");
+setTeach("calories", 110);
+fireTeach();
+check("and fixing it from there keeps one entry",
+      storedTaught()["456456456456"]?.calories_100g === 110 && !("0456456456456" in storedTaught()),
+      app.store.get(TAUGHT_KEY));
+
+// ── leaving ──
+
+app.click("tab-log");
+app.click("tab-home");
+await app.lookup("5000000000009");   // not found
+check("leaving clears the toggle", app.el("source-toggle").hidden === true);
 
 app.click("btn-reset");
 app.store.delete(TAUGHT_KEY);
